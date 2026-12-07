@@ -462,8 +462,10 @@ Up to 59 tools: 23 Roam base + 22 Discourse Graph + 10 Canvas + 4 Buffered Write
 |------|-------------|
 | `get_all_discourse_nodes` | Find all instances of a node type, optionally filter by date |
 | `get_candidate_nodes` | Blocks staged with a type's candidate tag (e.g. `#evd-candidate`), not yet promoted to node pages |
-| `search_nodes` | Keyword search across discourse node titles |
+| `search_nodes` | Keyword search across discourse node titles, ranked by BM25 relevance; page through matches with `limit`/`offset` |
 | `get_node` | Full node details: title, content tree, creator, dates |
+
+**Paging `search_nodes`.** `limit` (default 50) and `offset` (default 0) are non-negative integers, applied after BM25 ranking. Alongside `count` (results in this page) and `results`, the response reports `total_matches` (all matches, before `limit`/`offset`), the `offset` used, and `next_offset` — pass it back as `offset` to fetch the next page. `next_offset` is `null` when there is nothing further (last page, an `offset` at or past the end, or an empty query) and when `limit` is `0`, which returns the counts with no results. Every call re-queries and re-ranks the live graph, so if nodes are added, removed or renamed between calls, later pages can repeat or skip entries.
 
 </details>
 

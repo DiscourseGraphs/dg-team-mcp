@@ -347,6 +347,7 @@ server.tool("search_nodes", searchNodesDescription,
       args.query as string,
       typeof args.node_type_format === "string" ? args.node_type_format : undefined,
       typeof args.limit === "number" ? args.limit : 50,
+      typeof args.offset === "number" ? args.offset : 0,
     ),
   ),
 );

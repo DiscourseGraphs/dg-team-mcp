@@ -1,6 +1,6 @@
 // Tool: search_nodes
 // Keyword search across discourse node titles, ranked by BM25 relevance.
-// Titles are fetched via Datalog, then scored and ranked in JS.
+// Titles are fetched via Datalog, then scored, ranked and paged (limit/offset) in JS.
 
 import { z } from "zod";
 import type { RoamClient } from "@roam-research/roam-tools-local";
@@ -19,13 +19,34 @@ export const SearchNodesSchema = z.object({
     .describe(
       "Optional regex pattern to filter by node type format (e.g., '\\\\[\\\\[CLM\\\\]\\\\]' for claims).",
     ),
-  limit: z.number().optional().default(50).describe("Max results to return. Default 50."),
+  limit: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .default(50)
+    .describe(
+      "Max results to return per page. Non-negative integer, default 50. 0 returns no results, only the counts.",
+    ),
+  offset: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .default(0)
+    .describe(
+      "Number of ranked matches to skip. Non-negative integer, default 0. Pass the previous response's next_offset to get the next page.",
+    ),
 });
 
 export const searchNodesDescription =
   "Search for discourse nodes by keywords in their titles, ranked by BM25 relevance " +
   "(titles matching only some query words are included, ranked lower). " +
-  "Returns matching pages with their UIDs, titles, relevance scores, creation times, and authors.";
+  "Returns matching pages with their UIDs, titles, relevance scores, creation times, and authors. " +
+  "Paginate with limit and offset: the response reports count (results in this page), " +
+  "total_matches (all matches, before limit/offset), offset, and next_offset " +
+  "(pass it as offset for the next page; null when there are no more results or limit is 0). " +
+  "Every call re-queries and re-ranks the live graph, so pages can shift if the graph changes between calls.";
 
 export type SearchResult = {
   text: string;
@@ -95,16 +116,48 @@ export const rankTitlesBM25 = (
     );
 };
 
+const isNonNegativeInteger = (value: number): boolean =>
+  Number.isInteger(value) && value >= 0;
+
 export const handleSearchNodes = async (
   client: RoamClient,
   query: string,
   nodeTypeFormat?: string,
   limit = 50,
+  offset = 0,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> => {
+  // The MCP layer already validates these against SearchNodesSchema; this
+  // guards direct callers, where a negative or fractional value would
+  // otherwise slice the ranked list from the wrong end.
+  for (const [name, value] of [["limit", limit], ["offset", offset]] as const) {
+    if (!isNonNegativeInteger(value)) {
+      return {
+        content: [
+          { type: "text", text: `Error: ${name} must be a non-negative integer (got ${value}).` },
+        ],
+        isError: true,
+      };
+    }
+  }
+
   // MODIFIED-START from getAllReferencesOnPage.ts pattern
   // — fetches all titled nodes, then BM25-ranks them in JS
   if (tokenize(query).length === 0) {
-    return { content: [{ type: "text", text: JSON.stringify({ count: 0, results: [] }) }] };
+    // Empty or punctuation-only query: nothing to rank, so skip the graph fetch.
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            count: 0,
+            total_matches: 0,
+            offset,
+            next_offset: null,
+            results: [],
+          }),
+        },
+      ],
+    };
   }
 
   // Query all titled nodes, filter by keywords in JS
@@ -129,15 +182,33 @@ export const handleSearchNodes = async (
     .filter((r) => r != null && r[0] != null)
     .map(([text, uid, created, author]) => ({ text, uid, created, author }));
 
-  const ranked = rankTitlesBM25(allResults, query)
-    .slice(0, limit)
+  // Rank the full match set first, then page through it, so a page is always
+  // a window onto the same BM25 order rather than a ranking of a subset.
+  const matches = rankTitlesBM25(allResults, query);
+  const ranked = matches
+    .slice(offset, offset + limit)
     .map((r) => ({ ...r, score: Math.round(r.score * 1000) / 1000 }));
+
+  // An empty page (limit 0, or an offset at or past the end) has nowhere to
+  // advance to, so next_offset is null rather than repeating the same offset.
+  const end = offset + ranked.length;
+  const nextOffset = ranked.length > 0 && end < matches.length ? end : null;
 
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify({ count: ranked.length, results: ranked }, null, 2),
+        text: JSON.stringify(
+          {
+            count: ranked.length,
+            total_matches: matches.length,
+            offset,
+            next_offset: nextOffset,
+            results: ranked,
+          },
+          null,
+          2,
+        ),
       },
     ],
   };
